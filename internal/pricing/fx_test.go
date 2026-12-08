@@ -164,6 +164,36 @@ func TestFXConverterFallsBackToUSDOnFetchError(t *testing.T) {
 	}
 }
 
+func TestFXConverterTriesFallbackEndpoint(t *testing.T) {
+	t.Parallel()
+	stub := pricing.NewStub()
+	q := pricing.Query{
+		Provider: "aws", Service: "S", Region: "us-east-1", PurchaseOption: "on_demand",
+	}
+	stub.Set(q, decimal.RequireFromString("100"))
+
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "broken", http.StatusBadGateway)
+	}))
+	t.Cleanup(down.Close)
+	url, calls := fxServer(t, 0.92)
+
+	wrapped := pricing.NewFXConverter(stub, domain.CurrencyEUR,
+		pricing.WithFXEndpoint(down.URL),
+		pricing.WithFXFallbackEndpoints(url),
+	)
+	got, _, err := wrapped.Lookup(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equal(decimal.RequireFromString("92")) {
+		t.Errorf("expected fallback rate applied, got %s", got)
+	}
+	if *calls != 1 {
+		t.Errorf("expected 1 fallback fetch, got %d", *calls)
+	}
+}
+
 func TestParseCurrencyAcceptsNewSet(t *testing.T) {
 	t.Parallel()
 	cases := []string{"USD", "eur", "GBP", "jpy", "cad", "AUD", "CHF", "BRL", "INR"}

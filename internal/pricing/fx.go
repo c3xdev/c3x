@@ -23,6 +23,7 @@ package pricing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -39,6 +40,12 @@ import (
 // internal mirror.
 const DefaultFXEndpoint = "https://api.frankfurter.app/latest"
 
+// DefaultFXFallbackEndpoint answers the same `?from=USD&to=XXX` query
+// with the same response shape from the same ECB table. It is only
+// asked when DefaultFXEndpoint fails, so a Frankfurter outage still
+// converts instead of falling back to USD.
+const DefaultFXFallbackEndpoint = "https://allratestoday.com/api/compat/frankfurter/latest"
+
 // DefaultFXCacheTTL is how long a fetched rate stays fresh.
 // Frankfurter updates daily; 6h is generous-but-bounded so the
 // process picks up the new day's rates within a few hours.
@@ -47,13 +54,14 @@ const DefaultFXCacheTTL = 6 * time.Hour
 // FXConverter wraps a Source with USD → target-currency conversion.
 // The zero value (with target = CurrencyUSD) is a no-op pass-through.
 type FXConverter struct {
-	inner    Source
-	target   domain.Currency
-	endpoint string
-	ttl      time.Duration
-	client   *http.Client
-	now      func() time.Time
-	log      *slog.Logger
+	inner     Source
+	target    domain.Currency
+	endpoint  string
+	fallbacks []string
+	ttl       time.Duration
+	client    *http.Client
+	now       func() time.Time
+	log       *slog.Logger
 
 	mu      sync.RWMutex
 	rate    decimal.Decimal // USD → target multiplier
@@ -63,8 +71,21 @@ type FXConverter struct {
 // FXOption configures a [FXConverter].
 type FXOption func(*FXConverter)
 
-// WithFXEndpoint overrides the default Frankfurter URL.
-func WithFXEndpoint(u string) FXOption { return func(c *FXConverter) { c.endpoint = u } }
+// WithFXEndpoint overrides the default Frankfurter URL. An explicit
+// endpoint (e.g. an internal mirror) also drops the default fallback,
+// so no request leaves for a host the caller did not choose.
+func WithFXEndpoint(u string) FXOption {
+	return func(c *FXConverter) {
+		c.endpoint = u
+		c.fallbacks = nil
+	}
+}
+
+// WithFXFallbackEndpoints sets the endpoints tried, in order, after
+// the primary endpoint fails.
+func WithFXFallbackEndpoints(urls ...string) FXOption {
+	return func(c *FXConverter) { c.fallbacks = urls }
+}
 
 // WithFXTTL overrides the default 6h cache TTL.
 func WithFXTTL(d time.Duration) FXOption { return func(c *FXConverter) { c.ttl = d } }
@@ -85,13 +106,14 @@ func NewFXConverter(inner Source, target domain.Currency, opts ...FXOption) Sour
 		return inner
 	}
 	c := &FXConverter{
-		inner:    inner,
-		target:   target,
-		endpoint: DefaultFXEndpoint,
-		ttl:      DefaultFXCacheTTL,
-		client:   &http.Client{Timeout: 8 * time.Second},
-		now:      time.Now,
-		log:      slog.Default(),
+		inner:     inner,
+		target:    target,
+		endpoint:  DefaultFXEndpoint,
+		fallbacks: []string{DefaultFXFallbackEndpoint},
+		ttl:       DefaultFXCacheTTL,
+		client:    &http.Client{Timeout: 8 * time.Second},
+		now:       time.Now,
+		log:       slog.Default(),
 	}
 	for _, o := range opts {
 		o(c)
@@ -142,7 +164,25 @@ func (c *FXConverter) fetchRate(ctx context.Context) (decimal.Decimal, error) {
 		return c.rate, nil
 	}
 
-	url := fmt.Sprintf("%s?from=USD&to=%s", c.endpoint, c.target.String())
+	var errs []error
+	for _, endpoint := range append([]string{c.endpoint}, c.fallbacks...) {
+		rate, err := c.fetchFrom(ctx, endpoint)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		c.rate = rate
+		c.fetched = c.now()
+		c.log.Debug("FX rate refreshed",
+			"target", c.target.String(), "rate", c.rate.String(), "endpoint", endpoint)
+		return c.rate, nil
+	}
+	return decimal.Zero, errors.Join(errs...)
+}
+
+// fetchFrom asks one endpoint for the USD → target multiplier.
+func (c *FXConverter) fetchFrom(ctx context.Context, endpoint string) (decimal.Decimal, error) {
+	url := fmt.Sprintf("%s?from=USD&to=%s", endpoint, c.target.String())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return decimal.Zero, err
@@ -168,9 +208,5 @@ func (c *FXConverter) fetchRate(ctx context.Context) (decimal.Decimal, error) {
 	if !ok || rate <= 0 {
 		return decimal.Zero, fmt.Errorf("FX response missing target %s", c.target.String())
 	}
-	c.rate = decimal.NewFromFloat(rate)
-	c.fetched = c.now()
-	c.log.Debug("FX rate refreshed",
-		"target", c.target.String(), "rate", c.rate.String())
-	return c.rate, nil
+	return decimal.NewFromFloat(rate), nil
 }
