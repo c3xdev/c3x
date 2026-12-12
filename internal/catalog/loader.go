@@ -100,7 +100,7 @@ func validate(def *Definition, path string) error {
 		return fmt.Errorf("%s: unsupported provider %q (want aws|azure|gcp)", path, def.Provider)
 	}
 	for name, m := range def.Mappings {
-		for i, af := range m.AttributeFilters {
+		for i, af := range append(append([]AttributeFilter(nil), m.AttributeFilters...), m.PriceFilters...) {
 			if af.Key == "" {
 				return fmt.Errorf("%s: mapping %q filter[%d]: empty key", path, name, i)
 			}

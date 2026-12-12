@@ -3,7 +3,16 @@ display_name = "AWS EC2 Instance"
 provider     = "aws"
 
 # Cost components:
-#   compute        — on-demand instance hours (OS-aware)
+#   compute        — on-demand instance hours (OS-aware); usage
+#                    attribute monthly_hrs overrides the 730 default
+#   compute_reserved — reserved-instance hours when usage sets
+#                    reserved_instance_term (1_year|3_year), with
+#                    reserved_instance_type (standard|convertible) and
+#                    reserved_instance_payment_option
+#                    (no_upfront|partial_upfront|all_upfront). Billed
+#                    for every hour of the month. The pricing API
+#                    carries only the hourly part: upfront fees are not
+#                    included.
 #   root_volume    — root_block_device storage (default 8 GB gp3
 #                    when the block is present without a size)
 #   ebs_volumes    — additional ebs_block_device storage, summed
@@ -23,6 +32,23 @@ attribute_filters = [
   { key = "preInstalledSw",  const = "NA" },
   { key = "tenancy",         expr  = 'default(tenancy, "default") == "dedicated" ? "Dedicated" : "Shared"' },
   { key = "capacitystatus",  const = "Used" },
+]
+
+[mappings.compute_reserved]
+service         = "AmazonEC2"
+product_family  = "Compute Instance"
+purchase_option = "reserved"
+attribute_filters = [
+  { key = "instanceType",    expr  = 'default(instance_type, "t3.micro")' },
+  { key = "operatingSystem", expr  = 'default(operating_system, "Linux")' },
+  { key = "preInstalledSw",  const = "NA" },
+  { key = "tenancy",         expr  = 'default(tenancy, "default") == "dedicated" ? "Dedicated" : "Shared"' },
+  { key = "capacitystatus",  const = "Used" },
+]
+price_filters = [
+  { key = "termLength",         expr = 'replace(default(reserved_instance_term, ""), "_year", "yr")' },
+  { key = "termOfferingClass",  expr = 'default(reserved_instance_type, "standard")' },
+  { key = "termPurchaseOption", expr = '{"no_upfront": "No Upfront", "partial_upfront": "Partial Upfront", "all_upfront": "All Upfront"}[default(reserved_instance_payment_option, "no_upfront")]' },
 ]
 
 [mappings.root_storage]
@@ -63,8 +89,17 @@ attribute_filters = [
 id       = "compute_hours"
 label    = "Instance usage (Linux/UNIX, on-demand)"
 unit     = "hours"
-quantity = "monthly_hours()"
+when     = 'default(reserved_instance_term, "") == ""'
+quantity = "default(monthly_hrs, monthly_hours())"
 rate     = 'price("compute")'
+
+[[dimensions]]
+id       = "compute_reserved"
+label    = "Instance usage (Linux/UNIX, reserved)"
+unit     = "hours"
+when     = 'default(reserved_instance_term, "") != ""'
+quantity = "monthly_hours()"
+rate     = 'price("compute_reserved")'
 
 [[dimensions]]
 id       = "root_volume"

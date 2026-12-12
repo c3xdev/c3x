@@ -109,6 +109,12 @@ type PriceMapping struct {
 	// a static literal or an expression evaluated against the parsed
 	// resource's attributes; see AttributeFilter.
 	AttributeFilters []AttributeFilter `toml:"attribute_filters"`
+
+	// PriceFilters narrow the prices sub-field beyond purchaseOption and
+	// unit (e.g. termLength, termOfferingClass, termPurchaseOption for
+	// reserved rates). Same const/expr shape as AttributeFilters; an
+	// expression that resolves to "" drops that filter.
+	PriceFilters []AttributeFilter `toml:"price_filters"`
 }
 
 // AttributeFilter is one upstream-attribute constraint. Catalog authors
