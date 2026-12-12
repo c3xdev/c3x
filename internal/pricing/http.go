@@ -265,7 +265,7 @@ func buildQuery(q Query) string {
 	// label, so we omit that filter clause entirely. Without it the
 	// subfield filter would match zero rows and the rate would be 0.
 	includePO := q.PurchaseOption != "" && q.PurchaseOption != "any"
-	if includePO || q.Unit != "" {
+	if includePO || q.Unit != "" || len(q.PriceFilters) > 0 {
 		b.WriteString(`(filter:{`)
 		first := true
 		if includePO {
@@ -281,6 +281,17 @@ func buildQuery(q Query) string {
 			b.WriteString(`unit:"`)
 			b.WriteString(escape(q.Unit))
 			b.WriteString(`"`)
+			first = false
+		}
+		for _, f := range q.PriceFilters {
+			if !first {
+				b.WriteString(",")
+			}
+			b.WriteString(escape(f.Key))
+			b.WriteString(`:"`)
+			b.WriteString(escape(f.Value))
+			b.WriteString(`"`)
+			first = false
 		}
 		b.WriteString(`})`)
 	}

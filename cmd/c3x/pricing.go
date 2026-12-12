@@ -257,6 +257,9 @@ func buildSyncShapes(reg *catalog.Registry, providers []string) []pricing.Mappin
 			if m.Service == "" {
 				continue // free / static-rate mapping: no upstream lookup
 			}
+			if len(m.PriceFilters) > 0 {
+				continue // price filters depend on usage; looked up live
+			}
 			var fixed []pricing.KV
 			var keys []string
 			for _, af := range m.AttributeFilters {

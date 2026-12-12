@@ -30,6 +30,9 @@ type Query struct {
 	AttributeFilters []KV
 	PurchaseOption   string
 	Unit             string
+	// PriceFilters are extra filters on the prices sub-field (e.g.
+	// termLength for reserved rates), in catalog order.
+	PriceFilters []KV
 }
 
 // KV is one (attribute, value) pair in a Query's filter list. We use a
@@ -99,6 +102,13 @@ func queryKey(q Query) string {
 	b.WriteString(q.Unit)
 	for _, f := range sorted {
 		b.WriteByte('|')
+		b.WriteString(f.Key)
+		b.WriteByte('=')
+		b.WriteString(f.Value)
+	}
+	// Appended only when present so existing cache keys are unchanged.
+	for _, f := range q.PriceFilters {
+		b.WriteString("|price:")
 		b.WriteString(f.Key)
 		b.WriteByte('=')
 		b.WriteString(f.Value)

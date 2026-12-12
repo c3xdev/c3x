@@ -285,6 +285,15 @@ func (e *Engine) buildQuery(
 	if q.PurchaseOption == "" {
 		q.PurchaseOption = pricing.DefaultPurchaseOption(def.Provider)
 	}
+	for _, pf := range m.PriceFilters {
+		value, err := resolveFilter(pf, r, resourceRegion, e.programs, def.Kind+".price")
+		if err != nil {
+			return pricing.Query{}, err
+		}
+		if value != "" {
+			q.PriceFilters = append(q.PriceFilters, pricing.KV{Key: pf.Key, Value: value})
+		}
+	}
 	return q, nil
 }
 

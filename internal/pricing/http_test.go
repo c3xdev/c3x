@@ -97,6 +97,44 @@ func TestHTTPSourcePicksMaxFromTieredPrices(t *testing.T) {
 	}
 }
 
+// Reserved-instance lookups must narrow the prices sub-field by term,
+// class and payment option; otherwise the max-non-zero picker lands on
+// whichever reserved (or upfront) row is largest.
+func TestHTTPSourceSendsPriceFilters(t *testing.T) {
+	t.Parallel()
+
+	var seen []string
+	srv := fakeServer(t, 200, `{"data":{"products":[{"prices":[{"USD":"0.083","unit":"Hrs"}]}]}}`, &seen)
+	t.Cleanup(srv.Close)
+
+	src := pricing.NewHTTPSource(
+		pricing.WithEndpoint(srv.URL),
+		pricing.WithHTTPClient(srv.Client()),
+	)
+	_, _, err := src.Lookup(context.Background(), pricing.Query{
+		Provider: "aws", Service: "AmazonEC2", Region: "us-east-1",
+		PurchaseOption: "reserved",
+		PriceFilters: []pricing.KV{
+			{Key: "termLength", Value: "3yr"},
+			{Key: "termOfferingClass", Value: "standard"},
+			{Key: "termPurchaseOption", Value: "No Upfront"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal([]byte(seen[0]), &env); err != nil {
+		t.Fatal(err)
+	}
+	want := `prices(filter:{purchaseOption:"reserved",termLength:"3yr",termOfferingClass:"standard",termPurchaseOption:"No Upfront"})`
+	if !strings.Contains(env.Query, want) {
+		t.Errorf("query missing %s:\n%s", want, env.Query)
+	}
+}
+
 func TestHTTPSourceOmitsRegionWhenGlobal(t *testing.T) {
 	t.Parallel()
 
