@@ -6,6 +6,32 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `c3x comment <forge> --estimate-file` posts estimates saved with
+  `c3x estimate --format json` instead of estimating `--path`. The flag
+  is repeatable and accepts globs; several files become one comment with
+  a combined total, a row per project and a collapsible breakdown per
+  project. Files are never merged into one cost list, so the same
+  resource address in two directories is reported twice, not once. A
+  body too long to post falls back to the per-project totals.
+- When the saved estimates came from plan JSONs, the combined comment
+  reports the cost change instead: the total increase or decrease, a
+  Baseline / New / Change row per project, and in each project's section
+  its added, modified and removed resources ahead of the full
+  per-resource breakdown. To make that possible, the JSON output
+  of `c3x estimate` on a plan JSON now includes a `baseline` object (the
+  prior state's total and per-resource subtotals) and an `action` on each
+  cost (`create`, `update`, `delete`, `no-op`).
+- `c3x estimate --project-name`, and a `project` field in the JSON
+  output (default: the `--path` value), which labels each section of a
+  combined comment.
+
+### Fixed
+
+- Caveats are kept when a saved estimate JSON is read back. They were
+  dropped on load before.
+
 ## [0.3.21] - 2026-10-23
 
 ### Security

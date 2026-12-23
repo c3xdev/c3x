@@ -21,6 +21,35 @@ type Estimate struct {
 	// surface it via `--show-skipped` so users see why their estimate
 	// undercounts.
 	Skipped []SkippedResource
+	// Project names what was estimated: the --path the estimate ran on,
+	// or --project-name. It travels in the JSON output so several saved
+	// estimates can be told apart when `c3x comment --estimate-file`
+	// combines them, where resource addresses alone collide (every
+	// directory can have its own aws_instance.web). Empty for estimates
+	// saved before the field existed.
+	Project string
+	// Baseline is the estimate of the state before the change, when the
+	// input carried one: a Terraform plan JSON holds the prior state of
+	// every resource. It travels in the JSON output (subtotals only) so
+	// `c3x comment --estimate-file` can report a cost change from saved
+	// files, without the plan. Nil when the input had no prior state to
+	// read (a .tf directory) or the file predates the field.
+	Baseline *Estimate
+}
+
+// PostApply returns the estimate without the resources a plan deletes.
+// Those stay in Costs for the --show-delta view but will not exist after
+// apply, so anything comparing before and after must leave them out of
+// the after side. ProjectTotal already excludes them.
+func (e Estimate) PostApply() Estimate {
+	kept := make([]Cost, 0, len(e.Costs))
+	for _, c := range e.Costs {
+		if c.Action != PlanActionDelete {
+			kept = append(kept, c)
+		}
+	}
+	e.Costs = kept
+	return e
 }
 
 // SkippedResource records one resource the calculator decided not

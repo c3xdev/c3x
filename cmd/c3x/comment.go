@@ -99,21 +99,22 @@ func newCommentCmd() *cobra.Command {
 
 func newCommentAzureDevOpsCmd() *cobra.Command {
 	var (
-		path         string
-		token        string
-		org          string
-		project      string
-		repo         string
-		pr           int
-		baseURL      string
-		offline      bool
-		varFiles     []string
-		vars         []string
-		baselinePath string
-		commentTag   string
-		recreate     bool
-		strict       bool
-		expand       bool
+		path          string
+		token         string
+		org           string
+		project       string
+		repo          string
+		pr            int
+		baseURL       string
+		offline       bool
+		varFiles      []string
+		vars          []string
+		baselinePath  string
+		commentTag    string
+		recreate      bool
+		strict        bool
+		expand        bool
+		estimateFiles []string
 	)
 	cmd := &cobra.Command{
 		Use:     "azuredevops",
@@ -147,20 +148,7 @@ token reads from AZURE_DEVOPS_TOKEN or SYSTEM_ACCESSTOKEN.`,
 				return err
 			}
 
-			projectDir, err := resolveProjectDir(path)
-			if err != nil {
-				return err
-			}
-			flags := map[string]any{}
-			if offline {
-				flags["offline"] = true
-			}
-			resolved, err := config.Resolve(projectDir, flags)
-			if err != nil {
-				return fmt.Errorf("resolving config: %w", err)
-			}
-
-			body, caveats, err := commentBody(cmd.Context(), path, resolved, varFiles, vars, baselinePath, expand)
+			body, caveats, err := resolveCommentBody(cmd, path, offline, varFiles, vars, baselinePath, estimateFiles, expand)
 			if err != nil {
 				return err
 			}
@@ -188,6 +176,7 @@ token reads from AZURE_DEVOPS_TOKEN or SYSTEM_ACCESSTOKEN.`,
 	cmd.Flags().StringVar(&baselinePath, "baseline", "",
 		"saved baseline JSON (from `c3x estimate --save-baseline`); posts a cost delta instead of an absolute estimate")
 	addCommentBehaviorFlags(cmd, &commentTag, &recreate, &expand, &strict)
+	addEstimateFileFlag(cmd, &estimateFiles)
 	return cmd
 }
 
@@ -221,21 +210,22 @@ func resolveAzureDevOpsTarget(org, project, repo string, pr int) (comment.AzureD
 
 func newCommentBitbucketCmd() *cobra.Command {
 	var (
-		path         string
-		user         string
-		password     string
-		workspace    string
-		repo         string
-		pr           int
-		baseURL      string
-		offline      bool
-		varFiles     []string
-		vars         []string
-		baselinePath string
-		commentTag   string
-		recreate     bool
-		strict       bool
-		expand       bool
+		path          string
+		user          string
+		password      string
+		workspace     string
+		repo          string
+		pr            int
+		baseURL       string
+		offline       bool
+		varFiles      []string
+		vars          []string
+		baselinePath  string
+		commentTag    string
+		recreate      bool
+		strict        bool
+		expand        bool
+		estimateFiles []string
 	)
 	cmd := &cobra.Command{
 		Use:   "bitbucket",
@@ -268,20 +258,7 @@ by a dedicated implementation.`,
 				return err
 			}
 
-			projectDir, err := resolveProjectDir(path)
-			if err != nil {
-				return err
-			}
-			flags := map[string]any{}
-			if offline {
-				flags["offline"] = true
-			}
-			resolved, err := config.Resolve(projectDir, flags)
-			if err != nil {
-				return fmt.Errorf("resolving config: %w", err)
-			}
-
-			body, caveats, err := commentBody(cmd.Context(), path, resolved, varFiles, vars, baselinePath, expand)
+			body, caveats, err := resolveCommentBody(cmd, path, offline, varFiles, vars, baselinePath, estimateFiles, expand)
 			if err != nil {
 				return err
 			}
@@ -309,6 +286,7 @@ by a dedicated implementation.`,
 	cmd.Flags().StringVar(&baselinePath, "baseline", "",
 		"saved baseline JSON (from `c3x estimate --save-baseline`); posts a cost delta instead of an absolute estimate")
 	addCommentBehaviorFlags(cmd, &commentTag, &recreate, &expand, &strict)
+	addEstimateFileFlag(cmd, &estimateFiles)
 	return cmd
 }
 
@@ -337,19 +315,20 @@ func resolveBitbucketTarget(workspace, repo string, pr int) (comment.BitbucketTa
 
 func newCommentGitLabCmd() *cobra.Command {
 	var (
-		path         string
-		token        string
-		project      string
-		baseURL      string
-		mr           int
-		offline      bool
-		varFiles     []string
-		vars         []string
-		baselinePath string
-		commentTag   string
-		recreate     bool
-		strict       bool
-		expand       bool
+		path          string
+		token         string
+		project       string
+		baseURL       string
+		mr            int
+		offline       bool
+		varFiles      []string
+		vars          []string
+		baselinePath  string
+		commentTag    string
+		recreate      bool
+		strict        bool
+		expand        bool
+		estimateFiles []string
 	)
 	cmd := &cobra.Command{
 		Use:   "gitlab",
@@ -382,20 +361,7 @@ or CI_JOB_TOKEN, or pass --token.`,
 				return err
 			}
 
-			projectDir, err := resolveProjectDir(path)
-			if err != nil {
-				return err
-			}
-			flags := map[string]any{}
-			if offline {
-				flags["offline"] = true
-			}
-			resolved, err := config.Resolve(projectDir, flags)
-			if err != nil {
-				return fmt.Errorf("resolving config: %w", err)
-			}
-
-			body, caveats, err := commentBody(cmd.Context(), path, resolved, varFiles, vars, baselinePath, expand)
+			body, caveats, err := resolveCommentBody(cmd, path, offline, varFiles, vars, baselinePath, estimateFiles, expand)
 			if err != nil {
 				return err
 			}
@@ -421,6 +387,7 @@ or CI_JOB_TOKEN, or pass --token.`,
 	cmd.Flags().StringVar(&baselinePath, "baseline", "",
 		"saved baseline JSON (from `c3x estimate --save-baseline`); posts a cost delta instead of an absolute estimate")
 	addCommentBehaviorFlags(cmd, &commentTag, &recreate, &expand, &strict)
+	addEstimateFileFlag(cmd, &estimateFiles)
 	return cmd
 }
 
@@ -449,19 +416,20 @@ func resolveGitLabTarget(project string, mr int) (comment.GitLabTarget, string, 
 
 func newCommentGitHubCmd() *cobra.Command {
 	var (
-		path         string
-		token        string
-		owner        string
-		repo         string
-		pr           int
-		offline      bool
-		varFiles     []string
-		vars         []string
-		baselinePath string
-		commentTag   string
-		recreate     bool
-		strict       bool
-		expand       bool
+		path          string
+		token         string
+		owner         string
+		repo          string
+		pr            int
+		offline       bool
+		varFiles      []string
+		vars          []string
+		baselinePath  string
+		commentTag    string
+		recreate      bool
+		strict        bool
+		expand        bool
+		estimateFiles []string
 	)
 	cmd := &cobra.Command{
 		Use:   "github",
@@ -487,20 +455,7 @@ The token reads from GITHUB_TOKEN (set automatically by Actions) or
 				return err
 			}
 
-			projectDir, err := resolveProjectDir(path)
-			if err != nil {
-				return err
-			}
-			flags := map[string]any{}
-			if offline {
-				flags["offline"] = true
-			}
-			resolved, err := config.Resolve(projectDir, flags)
-			if err != nil {
-				return fmt.Errorf("resolving config: %w", err)
-			}
-
-			body, caveats, err := commentBody(cmd.Context(), path, resolved, varFiles, vars, baselinePath, expand)
+			body, caveats, err := resolveCommentBody(cmd, path, offline, varFiles, vars, baselinePath, estimateFiles, expand)
 			if err != nil {
 				return err
 			}
@@ -524,6 +479,7 @@ The token reads from GITHUB_TOKEN (set automatically by Actions) or
 	cmd.Flags().StringVar(&baselinePath, "baseline", "",
 		"saved baseline JSON (from `c3x estimate --save-baseline`); posts a cost delta instead of an absolute estimate")
 	addCommentBehaviorFlags(cmd, &commentTag, &recreate, &expand, &strict)
+	addEstimateFileFlag(cmd, &estimateFiles)
 	return cmd
 }
 

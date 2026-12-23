@@ -276,6 +276,26 @@ func FormatComment(est domain.Estimate, expand bool) (string, error) {
 	return render.RenderMarkdownComment(est) + Footer, nil
 }
 
+// MaxBodyBytes is the size above which [FormatCommentMulti] drops the
+// per-project breakdowns. GitHub rejects a comment over 65,536
+// characters, the tightest limit that matters in practice for a body
+// combining many estimates; the margin leaves room for the marker.
+const MaxBodyBytes = 60000
+
+// FormatCommentMulti renders several saved estimates as one comment
+// body: the combined total, a row per project, and each project's
+// breakdown in its own collapsible block ([render.RenderMarkdownMultiComment]).
+// Each estimate's Project must be set and unique. When the full body
+// would be too long to post it falls back to the summary alone, so a
+// large monorepo PR still gets its totals instead of an API error.
+func FormatCommentMulti(ests []domain.Estimate, expand bool) string {
+	body := render.RenderMarkdownMultiComment(ests, render.MultiCommentOptions{Expand: expand}) + Footer
+	if len(body) > MaxBodyBytes {
+		body = render.RenderMarkdownMultiComment(ests, render.MultiCommentOptions{SummaryOnly: true}) + Footer
+	}
+	return body
+}
+
 // Footer closes every PR comment: what produced the numbers, what they
 // are, and a link for reviewers who haven't met c3x. Plain Markdown, for
 // every forge. The link is tagged so c3x.dev can tell visits that come

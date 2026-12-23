@@ -15,11 +15,13 @@ import (
 // breaking change.
 func RenderJSON(est domain.Estimate) (string, error) {
 	view := estimateView{
+		Project:      est.Project,
 		Costs:        toCostViews(est.Costs),
 		ProjectTotal: est.ProjectTotal.String(),
 		Currency:     est.Currency.String(),
 		GeneratedAt:  est.GeneratedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		CaveatCount:  est.CaveatCount(),
+		Baseline:     toBaselineView(est.Baseline),
 	}
 	b, err := json.MarshalIndent(view, "", "  ")
 	if err != nil {
@@ -80,7 +82,13 @@ func DecodeEstimate(raw []byte) (domain.Estimate, error) {
 		return domain.Estimate{}, fmt.Errorf("project_total %q: %w", v.ProjectTotal, err)
 	}
 	ts, _ := time.Parse("2006-01-02T15:04:05Z", v.GeneratedAt)
+	baseline, err := baselineFromView(v.Baseline, cur)
+	if err != nil {
+		return domain.Estimate{}, err
+	}
 	return domain.Estimate{
+		Baseline:     baseline,
+		Project:      v.Project,
 		Costs:        costs,
 		ProjectTotal: total,
 		Currency:     cur,
@@ -113,6 +121,7 @@ func costsFromViews(views []costView, cur domain.Currency) ([]domain.Cost, error
 				UnitRate:    r,
 				MonthlyCost: m,
 				PriceSource: li.PriceSource,
+				Caveats:     fromCaveatViews(li.Caveats),
 			})
 		}
 		subtotal, err := decimal.NewFromString(v.MonthlySubtotal)
@@ -124,6 +133,8 @@ func costsFromViews(views []costView, cur domain.Currency) ([]domain.Cost, error
 			LineItems:       items,
 			MonthlySubtotal: subtotal,
 			Currency:        cur,
+			ResourceCaveats: fromCaveatViews(v.Caveats),
+			Action:          domain.PlanAction(v.Action),
 		})
 	}
 	return out, nil
@@ -135,6 +146,10 @@ func costsFromViews(views []costView, cur domain.Currency) ([]domain.Cost, error
 // of internal type churn.
 
 type estimateView struct {
+	// Project identifies what was estimated (see domain.Estimate.Project).
+	// Omitted when empty so files saved by older versions stay
+	// byte-identical on a round trip.
+	Project      string     `json:"project,omitempty"`
 	Costs        []costView `json:"costs"`
 	ProjectTotal string     `json:"project_total"`
 	Currency     string     `json:"currency"`
@@ -143,6 +158,66 @@ type estimateView struct {
 	// means every line is a matched price for the resource as
 	// configured. Always present so pipelines can gate on it.
 	CaveatCount int `json:"caveat_count"`
+	// Baseline is the cost before the change, present when the estimate
+	// ran on a plan JSON (see domain.Estimate.Baseline).
+	Baseline *baselineView `json:"baseline,omitempty"`
+}
+
+// baselineView is the before side of a plan: each resource's subtotal
+// and their total, which is all a cost diff needs. Line items are left
+// out to keep the file small.
+type baselineView struct {
+	ProjectTotal string             `json:"project_total"`
+	Costs        []baselineCostView `json:"costs"`
+}
+
+type baselineCostView struct {
+	Resource        string `json:"resource"`
+	Kind            string `json:"kind"`
+	Name            string `json:"name"`
+	MonthlySubtotal string `json:"monthly_subtotal"`
+}
+
+func toBaselineView(b *domain.Estimate) *baselineView {
+	if b == nil {
+		return nil
+	}
+	v := &baselineView{
+		ProjectTotal: b.ProjectTotal.String(),
+		Costs:        make([]baselineCostView, 0, len(b.Costs)),
+	}
+	for _, c := range b.Costs {
+		v.Costs = append(v.Costs, baselineCostView{
+			Resource:        c.Resource.Label(),
+			Kind:            c.Resource.Kind,
+			Name:            c.Resource.Name,
+			MonthlySubtotal: c.MonthlySubtotal.String(),
+		})
+	}
+	return v
+}
+
+func baselineFromView(v *baselineView, cur domain.Currency) (*domain.Estimate, error) {
+	if v == nil {
+		return nil, nil
+	}
+	total, err := decimal.NewFromString(v.ProjectTotal)
+	if err != nil {
+		return nil, fmt.Errorf("baseline project_total %q: %w", v.ProjectTotal, err)
+	}
+	costs := make([]domain.Cost, 0, len(v.Costs))
+	for _, c := range v.Costs {
+		sub, err := decimal.NewFromString(c.MonthlySubtotal)
+		if err != nil {
+			return nil, fmt.Errorf("baseline subtotal of %q: %w", c.Resource, err)
+		}
+		costs = append(costs, domain.Cost{
+			Resource:        domain.Reference{Kind: c.Kind, Name: c.Name},
+			MonthlySubtotal: sub,
+			Currency:        cur,
+		})
+	}
+	return &domain.Estimate{Costs: costs, ProjectTotal: total, Currency: cur}, nil
 }
 
 type caveatView struct {
@@ -161,6 +236,20 @@ func toCaveatViews(cs []domain.Caveat) []caveatView {
 	return out
 }
 
+// fromCaveatViews is the inverse of toCaveatViews, so a saved estimate
+// keeps its caveats when it is read back (for a combined PR comment, or
+// --strict on one).
+func fromCaveatViews(vs []caveatView) []domain.Caveat {
+	if len(vs) == 0 {
+		return nil
+	}
+	out := make([]domain.Caveat, len(vs))
+	for i, v := range vs {
+		out[i] = domain.Caveat{Code: v.Code, Detail: v.Detail}
+	}
+	return out
+}
+
 type costView struct {
 	Resource        string         `json:"resource"`
 	Kind            string         `json:"kind"`
@@ -169,6 +258,10 @@ type costView struct {
 	MonthlySubtotal string         `json:"monthly_subtotal"`
 	Currency        string         `json:"currency"`
 	Caveats         []caveatView   `json:"caveats,omitempty"`
+	// Action is the plan action (create, update, delete, no-op) when the
+	// estimate ran on a plan JSON. A "delete" cost is listed but not in
+	// project_total: the resource will not exist after apply.
+	Action string `json:"action,omitempty"`
 }
 
 type lineItemView struct {
@@ -222,6 +315,7 @@ func toCostViews(costs []domain.Cost) []costView {
 			MonthlySubtotal: c.MonthlySubtotal.String(),
 			Currency:        c.Currency.String(),
 			Caveats:         toCaveatViews(c.ResourceCaveats),
+			Action:          string(c.Action),
 		})
 	}
 	return out
