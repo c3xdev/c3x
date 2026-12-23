@@ -109,6 +109,25 @@ DevOps**, and auto-detects the repository and PR number in CI.
 | `--recreate` | Posts a fresh comment at the bottom instead of editing in place |
 | `--expand` | Posts the breakdown expanded instead of collapsed |
 | `--baseline` | Diffs against a saved baseline rather than the plan's prior state |
+| `--estimate-file` | Posts saved `c3x estimate --format json` files instead of estimating; several become one comment |
+
+For a PR that touches several Terraform directories, estimate each one to a
+file and post them together:
+
+```sh
+for dir in envs/dev envs/prod; do
+  c3x estimate --path "$dir" --project-name "$dir" --format json > "out/$(echo "$dir" | tr / -).json"
+done
+c3x comment github --estimate-file 'out/*.json'
+```
+
+The comment leads with the combined total, lists each project's total, and
+keeps a collapsible breakdown per project. When the files were estimated
+from plan JSONs it leads with the cost change instead, with a
+Baseline / New / Change row per project. Each file is its own section, so
+two directories that both declare `aws_instance.web` are both reported. The
+section label is the file's `project` field: `--project-name`, or the
+`--path` the estimate ran on.
 
 ## In CI
 

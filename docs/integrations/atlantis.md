@@ -22,12 +22,17 @@ is distinct from Atlantis's own marker — both comments live side by
 side on the PR without conflicting. Re-running c3x on the same PR
 updates that comment in place.
 
-## Multiple projects in one PR (`--comment-tag`)
+## Multiple projects in one PR
 
 When one PR touches several Atlantis projects (per environment, or
 per Terraform directory in a monorepo), each c3x run would otherwise
-find and overwrite the same comment. Pass `--comment-tag` to namespace
-the marker so each project keeps its own comment:
+find and overwrite the same comment. There are two ways to handle it:
+one comment per project, or a single comment covering all of them.
+
+### One comment per project (`--comment-tag`)
+
+Pass `--comment-tag` to namespace the marker so each project keeps its
+own comment:
 
 ```yaml
         - run: |
@@ -46,6 +51,96 @@ distinct tag maintains an independent comment on the same MR.
 To always post the newest estimate at the bottom of a busy MR rather
 than editing the note where it first landed, add `--recreate` (it
 deletes the previous c3x comment and posts a fresh one).
+
+### One comment for all projects (`--estimate-file`)
+
+To get a single comment with a combined total, split the work in two:
+
+1. Each project's `plan` saves its estimate to a file with
+   `c3x estimate --format json`, in a directory shared by every
+   project of the PR.
+2. A `post_workflow_hooks` entry, which Atlantis runs once after all
+   projects have planned, posts every file in that directory as one
+   comment with `c3x comment <forge> --estimate-file`.
+
+This goes in the server-side repo config (`repos.yaml`), because
+`post_workflow_hooks` can only be defined there. The example uses
+Terragrunt; with plain Terraform, replace the two `terragrunt` steps
+with `terraform plan -out=$PLANFILE` and
+`terraform show -json $PLANFILE > $SHOWFILE`.
+
+```yaml
+repos:
+  - id: github.com/acme/infrastructure
+    workflow: terragrunt-iac
+    post_workflow_hooks:
+      - description: Cost Estimation Plan Hook
+        commands: plan
+        run: |
+          # No project of this PR saved an estimate: nothing to post.
+          if [ ! -d "/tmp/$BASE_REPO_OWNER-$BASE_REPO_NAME-$PULL_NUM" ]; then
+            exit 0
+          fi
+
+          c3x comment github \
+            --token "$ATLANTIS_GH_TOKEN" \
+            --owner "$BASE_REPO_OWNER" --repo "$BASE_REPO_NAME" --pr "$PULL_NUM" \
+            --estimate-file "/tmp/$BASE_REPO_OWNER-$BASE_REPO_NAME-$PULL_NUM/*-cost.json"
+
+workflows:
+  terragrunt-iac:
+    plan:
+      steps:
+        - env:
+            name: REPO_REL_DIR_SANITIZED
+            command: 'echo "$REPO_REL_DIR" | tr "/" "-"'
+        - env:
+            name: COST_ESTIMATION_OUTPUT
+            command: 'echo "/tmp/$BASE_REPO_OWNER-$BASE_REPO_NAME-$PULL_NUM/$WORKSPACE-$REPO_REL_DIR_SANITIZED-cost.json"'
+        - run: terragrunt plan -out=$PLANFILE
+        - run: terragrunt show -json $PLANFILE > $SHOWFILE
+        # Save this project's estimate, in a directory per PR and a file
+        # per workspace and directory.
+        - run: |
+            mkdir -p "/tmp/$BASE_REPO_OWNER-$BASE_REPO_NAME-$PULL_NUM"
+
+            c3x estimate --path $SHOWFILE --project-name "$REPO_REL_DIR" --format json > $COST_ESTIMATION_OUTPUT
+```
+
+How the pieces fit:
+
+- **One file per project.** The file name is built from the workspace
+  and the directory (with `/` turned into `-`), so two projects never
+  write to the same file, and a re-plan of a project replaces its own
+  file.
+- **`--project-name`** is the label the project gets in the comment.
+  Without it the label is the `--path` value, here the full path of
+  the plan file. If two files carry the same name, the file path is
+  appended to tell them apart.
+- **No merging.** Each file stays its own section in the comment, so
+  resources with the same address in different projects (every
+  directory can have its own `aws_instance.web`) are all reported and
+  all counted.
+- **`--estimate-file`** is repeatable and accepts globs. Quote the
+  glob: c3x expands it itself, and a pattern that matches no file is
+  an error. The files must share a currency. It cannot be combined
+  with `--path`, `--baseline`, `--var`, `--var-file` or `--offline`.
+- **The comment shows the change.** `$SHOWFILE` is a plan JSON, so
+  each saved estimate also holds the plan's prior state. The comment
+  leads with the total change ("Monthly cost increased by $36.50")
+  and a Baseline / New / Change row per project, then a collapsible
+  section per project with what the plan changed and the full
+  per-resource breakdown. A file saved from a `.tf` directory has no
+  prior state: it is listed with its full cost and left out of the
+  change.
+- **Stale files.** The directory outlives a single plan. A project
+  that was planned earlier in the PR and is no longer part of it
+  leaves its file behind and keeps being counted; remove the
+  directory when the PR closes, or the file when a project drops out.
+- **A new comment per run.** By default the comment is updated in
+  place. Add `--recreate` to delete the previous one and post a fresh
+  one at the bottom, or a unique `--comment-tag` (for example
+  `"$HEAD_COMMIT"`) to keep the earlier comments as well.
 
 ## Configuration
 

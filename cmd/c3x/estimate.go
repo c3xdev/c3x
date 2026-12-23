@@ -51,6 +51,7 @@ func newEstimateCmd() *cobra.Command {
 		currency        string
 		showSkipped     bool
 		showDelta       bool
+		projectName     string
 	)
 
 	cmd := &cobra.Command{
@@ -125,7 +126,7 @@ precedence matches Terraform's: defaults < auto.tfvars < --var-file <
 			}
 
 			_ = projectDir // resolved.* already carries the project config
-			return runEstimate(cmd, path, resolved, varFiles, vars, usageFilesOf(resolved), whatIfs, saveBaseline, resolved.Budget, showSkipped, showDelta, strict)
+			return runEstimate(cmd, path, resolved, varFiles, vars, usageFilesOf(resolved), whatIfs, saveBaseline, resolved.Budget, showSkipped, showDelta, strict, projectLabel(projectName, path))
 		},
 	}
 
@@ -168,6 +169,10 @@ precedence matches Terraform's: defaults < auto.tfvars < --var-file <
 	cmd.Flags().BoolVar(&showDelta, "show-delta", false,
 		"show only resources that change in this plan (create/update/delete) with cost delta; summarize unchanged resources in a footer (plan JSON only)")
 
+	cmd.Flags().StringVar(&projectName, "project-name", "",
+		"name recorded as \"project\" in the JSON output (default: the --path value); "+
+			"labels this estimate when 'c3x comment --estimate-file' combines several")
+
 	cmd.Flags().BoolVar(&inlineDemo, "inline-demo", false,
 		"drive the calculator against a hand-crafted aws_instance (dev surface)")
 	_ = cmd.Flags().MarkHidden("inline-demo")
@@ -190,6 +195,7 @@ func runEstimate(
 	showSkipped bool,
 	showDelta bool,
 	strict bool,
+	project string,
 ) error {
 	varMap, err := parseVarFlags(rawVars)
 	if err != nil {
@@ -246,6 +252,18 @@ func runEstimate(
 	est, err := engine.Estimate(cmd.Context(), parsed)
 	if err != nil {
 		return fmt.Errorf("estimating: %w", err)
+	}
+	est.Project = project
+
+	// A plan carries the prior state of every resource. Price it too when
+	// the estimate is being saved as JSON, so the file holds both sides of
+	// the change and `c3x comment --estimate-file` can report the delta.
+	if wantsJSON(resolved.Format) || saveBaseline != "" {
+		baseline, err := planBaselineEstimate(cmd, engine, rawPath, resolved, varFiles, varMap, usageFiles)
+		if err != nil {
+			return err
+		}
+		est.Baseline = baseline
 	}
 
 	if err := writeRendered(cmd, est, resolved.Format, showDelta); err != nil {
@@ -513,6 +531,64 @@ func runInlineDemo(cmd *cobra.Command, resolved config.Resolved, budget float64)
 		return err
 	}
 	return enforceBudget(cmd, est, budget)
+}
+
+func wantsJSON(format string) bool {
+	f, err := render.ParseFormat(format)
+	return err == nil && f == render.FormatJSON
+}
+
+// planBaselineEstimate prices the before side of a plan JSON, with the
+// same engine and usage as the after side so the two are comparable.
+// --what-if is deliberately not applied: it describes a hypothetical
+// future, not what exists today. Returns nil when the input is not a
+// plan. A plan with no prior state yields an empty baseline: everything
+// in it is new, which is how `c3x diff` reads such a plan.
+func planBaselineEstimate(
+	cmd *cobra.Command,
+	engine *calculator.Engine,
+	rawPath string,
+	resolved config.Resolved,
+	varFiles []string,
+	varMap map[string]string,
+	usageFiles usageFiles,
+) (*domain.Estimate, error) {
+	if !parser.IsPlanFile(rawPath) {
+		return nil, nil
+	}
+	before, hasBaseline, err := parser.PlanBaseline(rawPath, parserOptions(resolved, varFiles, varMap))
+	if err != nil {
+		return nil, fmt.Errorf("parsing plan baseline %s: %w", rawPath, err)
+	}
+	if !hasBaseline {
+		return &domain.Estimate{Currency: resolved.Currency}, nil
+	}
+	// Unmatched-usage warnings were already printed for the after side.
+	if err := applyUsage(io.Discard, before, usageFiles); err != nil {
+		return nil, err
+	}
+	baseline, err := engine.Estimate(cmd.Context(), before)
+	if err != nil {
+		return nil, fmt.Errorf("estimating plan baseline: %w", err)
+	}
+	return &baseline, nil
+}
+
+// projectLabel is the name an estimate is saved under: --project-name
+// when given, otherwise the --path it ran on. A bare "." says nothing
+// once the file leaves the directory, so it becomes the directory's own
+// name.
+func projectLabel(name, path string) string {
+	if name = strings.TrimSpace(name); name != "" {
+		return name
+	}
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if clean == "." {
+		if abs, err := filepath.Abs(path); err == nil {
+			return filepath.Base(abs)
+		}
+	}
+	return clean
 }
 
 // resolveProjectDir takes a --path that may be a file or directory and
